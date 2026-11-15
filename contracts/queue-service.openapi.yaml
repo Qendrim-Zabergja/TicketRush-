@@ -1,0 +1,133 @@
+openapi: 3.0.3
+info:
+  title: queue-service
+  version: 0.1.0
+  description: |
+    Radha e pritjes FIFO për flash sale. Pronar i të dhënave: radha (Redis).
+    Rendi përcaktohet vetëm nga `seq` (INCR global); pranohet kush ka `seq <= admitted_upto` — shih ADR-0003.
+servers:
+  - url: http://localhost:8081
+paths:
+  /health:
+    get:
+      summary: Health check
+      operationId: health
+      responses:
+        "200":
+          description: Shërbimi është gati
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /queue/join:
+    post:
+      summary: Hyn në radhë për një event
+      operationId: joinQueue
+      description: SLO — p95 ≤ 200 ms me 5.000 blerës në 60 s.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [eventId]
+              properties:
+                eventId: { type: string, example: concert-2026 }
+      responses:
+        "202":
+          description: Në radhë
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QueueTicket" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: Shitja s'ka nisur ose është mbyllur
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "429":
+          description: Rate limit (nga gateway)
+          headers:
+            Retry-After: { schema: { type: integer } }
+  /queue/status/{token}:
+    get:
+      summary: Statusi në radhë (polling)
+      operationId: queueStatus
+      parameters:
+        - { name: token, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: Statusi aktual
+          headers:
+            Retry-After:
+              description: Sa sekonda të presë para polling-ut tjetër
+              schema: { type: integer, example: 2 }
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/QueueStatus" }
+        "404": { $ref: "#/components/responses/Error" }
+  /admissions/verify:
+    post:
+      summary: Verifikon që token-i është pranuar dhe e shënon të përdorur (thirret nga order-service)
+      operationId: verifyAdmission
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token, eventId]
+              properties:
+                token: { type: string }
+                eventId: { type: string }
+      responses:
+        "200":
+          description: Token i vlefshëm
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  valid: { type: boolean }
+                  seq: { type: integer }
+        "403":
+          description: Token s'është pranuar ende, s'ekziston, ose është përdorur (TOKEN_USED)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+components:
+  responses:
+    Error:
+      description: Gabim
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Health:
+      type: object
+      required: [status, service]
+      properties:
+        status: { type: string, enum: [ok] }
+        service: { type: string, example: queue-service }
+        uptimeSeconds: { type: number }
+    QueueTicket:
+      type: object
+      required: [token, seq, position]
+      properties:
+        token: { type: string, example: q_7f3a9c }
+        seq: { type: integer, example: 1234, description: Numri global FIFO }
+        position: { type: integer, example: 734 }
+        joinedAt: { type: string, format: date-time }
+    QueueStatus:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [WAITING, ADMITTED, EXPIRED, SOLD_OUT] }
+        position: { type: integer, nullable: true }
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: EVENT_NOT_FOUND }
+            message: { type: string }

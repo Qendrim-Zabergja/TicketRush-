@@ -1,0 +1,128 @@
+openapi: 3.0.3
+info:
+  title: order-service
+  version: 0.1.0
+  description: |
+    Porositë dhe pagesa e simuluar. Pronar i të dhënave: orders, payments (Postgres `orders`).
+    Pagesa është modul i brendshëm — shih ADR-0001.
+servers:
+  - url: http://localhost:8083
+paths:
+  /health:
+    get:
+      summary: Health check
+      operationId: health
+      responses:
+        "200":
+          description: Shërbimi është gati
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /orders:
+    post:
+      summary: Krijon porosi (kërkon token-in e radhës me status ADMITTED)
+      operationId: createOrder
+      description: |
+        Rrjedha: verifikon token-in e radhës → POST /holds (inventory) → pagesë e simuluar →
+        confirm (ose release nëse pagesa dështon). SLO — p95 ≤ 800 ms.
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+        - { name: X-Queue-Token, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [eventId, quantity, buyer, payment]
+              properties:
+                eventId: { type: string, example: concert-2026 }
+                quantity: { type: integer, minimum: 1, maximum: 2 }
+                buyer:
+                  type: object
+                  required: [email]
+                  properties:
+                    email: { type: string, format: email }
+                    name: { type: string }
+                payment:
+                  type: object
+                  description: Simulim — `outcome` lejon testimin e dështimit
+                  properties:
+                    method: { type: string, enum: [card_sim], default: card_sim }
+                    outcome: { type: string, enum: [approve, decline, timeout], default: approve }
+      responses:
+        "201":
+          description: Porosia u pagua
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+        "200":
+          description: E njëjta Idempotency-Key — kthen porosinë ekzistuese
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+        "402":
+          description: Pagesa u refuzua (hold u lirua)
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "403":
+          description: Token-i i radhës s'është pranuar ose është përdorur
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "409":
+          description: SOLD_OUT
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /orders/{orderId}:
+    get:
+      summary: Merr një porosi
+      operationId: getOrder
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Order" }
+        "404":
+          description: Nuk u gjet
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+components:
+  schemas:
+    Health:
+      type: object
+      required: [status, service]
+      properties:
+        status: { type: string, enum: [ok] }
+        service: { type: string, example: order-service }
+        uptimeSeconds: { type: number }
+    Order:
+      type: object
+      required: [orderId, status, quantity]
+      properties:
+        orderId: { type: string }
+        eventId: { type: string }
+        quantity: { type: integer }
+        status: { type: string, enum: [PENDING, PAID, FAILED, CANCELLED] }
+        holdId: { type: string }
+        payment:
+          type: object
+          properties:
+            paymentId: { type: string }
+            status: { type: string, enum: [APPROVED, DECLINED, TIMEOUT] }
+            amountCents: { type: integer, example: 3500 }
+        createdAt: { type: string, format: date-time }
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { type: string, example: PAYMENT_DECLINED }
+            message: { type: string }
