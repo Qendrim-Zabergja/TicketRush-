@@ -23,8 +23,10 @@ paths:
       summary: Krijon porosi (kërkon token-in e radhës me status ADMITTED)
       operationId: createOrder
       description: |
-        Rrjedha: verifikon token-in e radhës → POST /holds (inventory) → pagesë e simuluar →
-        confirm (ose release nëse pagesa dështon). SLO — p95 ≤ 800 ms.
+        Rrjedha: verifikon token-in e radhës (sinkron, 300 ms) → POST /holds (sinkron, 500 ms) →
+        pagesë e simuluar → një transaksion: orders + payments + outbox(order.paid).
+        Konfirmimi i hold-it bëhet asinkron nga inventory-worker (docs/communication.md).
+        Nëse pagesa dështon → release i hold-it. SLO — p95 ≤ 800 ms.
       parameters:
         - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
         - { name: X-Queue-Token, in: header, required: true, schema: { type: string } }
