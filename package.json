@@ -1,0 +1,16 @@
+{
+  "name": "ticketrush",
+  "version": "0.2.0",
+  "private": true,
+  "description": "TicketRush — flash-sale tickets (root: tests and demo scripts)",
+  "scripts": {
+    "test": "node --test",
+    "test:contract": "node --test tests/contract/order-paid.contract.test.js",
+    "buy": "node scripts/buy.js"
+  },
+  "engines": { "node": ">=20" },
+  "devDependencies": {
+    "ajv": "^8.17.1",
+    "ajv-formats": "^3.0.1"
+  }
+}

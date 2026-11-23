@@ -1,0 +1,44 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://ticketrush.local/contracts/events/order.paid.v1.schema.json",
+  "title": "order.paid v1",
+  "description": "Published by order-service (via outbox) to Redis stream events:orders when a payment is approved. Consumed by inventory-worker to confirm the hold.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["message_id", "type", "version", "occurred_at", "data"],
+  "properties": {
+    "message_id": { "type": "string", "format": "uuid", "description": "Idempotency key for consumers" },
+    "type": { "const": "order.paid" },
+    "version": { "const": 1 },
+    "occurred_at": { "type": "string", "format": "date-time" },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["order_id", "event_id", "hold_id", "quantity", "amount_cents", "buyer_email"],
+      "properties": {
+        "order_id": { "type": "string", "format": "uuid" },
+        "event_id": { "type": "string", "minLength": 1 },
+        "hold_id": { "type": "string", "format": "uuid" },
+        "quantity": { "type": "integer", "minimum": 1, "maximum": 2 },
+        "amount_cents": { "type": "integer", "minimum": 0 },
+        "buyer_email": { "type": "string", "format": "email" }
+      }
+    }
+  },
+  "examples": [
+    {
+      "message_id": "6f1c2d4e-8a7b-4c3d-9e2f-1a2b3c4d5e6f",
+      "type": "order.paid",
+      "version": 1,
+      "occurred_at": "2026-11-23T18:00:00.000Z",
+      "data": {
+        "order_id": "0b7c9d1e-2f3a-4b5c-8d6e-7f8091a2b3c4",
+        "event_id": "concert-2026",
+        "hold_id": "9a8b7c6d-5e4f-4a3b-9c2d-1e0f9a8b7c6d",
+        "quantity": 2,
+        "amount_cents": 7000,
+        "buyer_email": "buyer@example.com"
+      }
+    }
+  ]
+}
