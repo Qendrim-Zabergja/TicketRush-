@@ -13,3 +13,5 @@ Shkalla: Gjasa / Pasoja = E ulët · Mesatare · E lartë
 | R7 | **HPA reagon vonë** — shitja zgjat 60 s, ndërsa scale-up ~30–60 s | E lartë | Mesatare | Pre-scaling (minReplicas më i lartë 10 min para shitjes); queue-service i lehtë (Redis vetëm) |
 | R8 | **FIFO prishet** nga shumë replika (secila me numërues lokal) | Mesatare | E lartë | Një numërues global `INCR` në Redis; asnjë gjendje lokale; test FIFO automatik |
 | R9 | **Inventory-service bëhet bottleneck** (rresht i vetëm "hot" në Postgres) | Mesatare | Mesatare | Pranim i kontrolluar nga radha (≈ 50/s), transaksione të shkurtra, connection pool |
+| R10 | **Redis bie** pas `XADD` por para fsync (AOF everysec) → humbin ngjarjet e sekondës së fundit | E ulët | Mesatare | Job reconciliation: porositë `PAID` me hold ende `HELD` pas 1 min → ridërgo `order.paid` (konsumuesi është idempotent); ose `appendfsync always` ([ADR-0005](adr/0005-redis-streams-outbox.md)) |
+| R11 | **Ngjarje e dyfishtë** nga relay-i (crash pas `XADD`, para `UPDATE published_at`) | Mesatare | E ulët | Konsumues idempotent: `processed_events(message_id)` në të njëjtin transaksion me efektin |

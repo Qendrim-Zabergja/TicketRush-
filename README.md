@@ -21,18 +21,21 @@ Edge: faqja e eventit shërbehet nga cache i NGINX para shërbimeve.
 | `inventory-service` | 8082 | Inventari i biletave, rezervimet (holds) | Biletat (Postgres `inventory`) |
 | `order-service` | 8083 | Porositë + pagesa e simuluar | Porositë, pagesat (Postgres `orders`) |
 
-Infrastruktura (shtohet hap pas hapi, shih planin në architecture.md): `edge` (NGINX :8080), `redis`, `postgres`.
+Infrastruktura: `redis` (radha + broker Redis Streams), `postgres` (databazat `inventory` dhe `orders`),
+`inventory-worker` (konsumuesi i ngjarjes `order.paid`). NGINX edge vjen në fazën tjetër.
+Komunikimi (thirrjet sinkrone, ngjarjet, outbox): [docs/communication.md](docs/communication.md).
 
 Detajet: [docs/architecture.md](docs/architecture.md) · SLO: [docs/slo.md](docs/slo.md) ·
 Vendimet: [docs/adr/](docs/adr/) · Rreziqet: [docs/risks.md](docs/risks.md) · Kontratat: [contracts/](contracts/)
 
 ## Si niset (3 komanda)
 ```bash
-docker-compose up -d --build
-bash scripts/health.sh
-docker-compose down
+docker compose up -d --build
+node scripts/buy.js 3
+docker compose down
 ```
-(Me Docker Compose v2 plugin funksionon edhe `docker compose ...`.)
+`node scripts/buy.js 3` simulon 3 blerës: hyjnë në radhë → pranohen → blejnë.
+Kontrolli i `/health`: `bash scripts/health.sh` · contract tests: `npm install && npm test`.
 
 Pa Docker (Node ≥ 18): `node services/queue-service/server.js` (dhe njësoj për dy të tjerat).
 
@@ -41,6 +44,8 @@ Pa Docker (Node ≥ 18): `node services/queue-service/server.js` (dhe njësoj p�
 contracts/          OpenAPI 3 për çdo shërbim
 docs/               SLO, arkitektura (C4), ADR, rreziqet, ditari
 services/           queue-service, inventory-service, order-service
-scripts/health.sh   kontrollon /health të tre shërbimeve
+contracts/events/   skemat JSON të ngjarjeve (order.paid v1)
+scripts/            health.sh, buy.js, demo-duplicate.sh, demo-consumer-down.sh
+tests/contract/     contract tests (npm test)
 tests/load/         skriptet k6 (matja e SLO-ve)
 ```

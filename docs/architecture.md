@@ -3,7 +3,7 @@
 Qëllimi: 5.000 blerës në 60 s për 500 bileta, **0 mbishitje**, **radhë FIFO**.
 Gjithçka në këtë dokument niset lokalisht me `docker-compose` — s'ka asgjë që nuk e ndërtojmë.
 
-**Përbërësit (gjithsej 6 kontejnerë):**
+**Përbërësit (gjithsej 7 kontejnerë):**
 
 | Kontejneri | Teknologjia | Roli |
 |---|---|---|
@@ -13,6 +13,7 @@ Gjithçka në këtë dokument niset lokalisht me `docker-compose` — s'ka asgj�
 | `order-service` | Node.js | Porosia + pagesa e simuluar |
 | `redis` | Redis 7 | Të dhënat e radhës |
 | `postgres` | PostgreSQL 16 | Dy databaza të ndara: `inventory` dhe `orders` |
+| `inventory-worker` | Node.js (kodi i inventory-service) | Konsumon `order.paid` nga Redis Streams (F2) |
 
 ---
 
@@ -51,11 +52,12 @@ flowchart TB
             queue["<b>queue-service</b> :8081<br/>radha FIFO, pranimi"]
             order["<b>order-service</b> :8083<br/>porosia + pagesa (simulim)"]
             inv["<b>inventory-service</b> :8082<br/>biletat, rezervimet"]
+            worker["<b>inventory-worker</b><br/>konsumon order.paid"]
         end
 
         subgraph DATA["Të dhënat — secili shërbim vetëm të vetat"]
             direction LR
-            redis[("<b>Redis</b><br/>radha")]
+            redis[("<b>Redis</b><br/>radha + Redis Streams")]
             pgo[("<b>Postgres</b><br/>db: orders")]
             pgi[("<b>Postgres</b><br/>db: inventory")]
         end
@@ -69,16 +71,20 @@ flowchart TB
     order -->|"1. a është pranuar?"| queue
     order -->|"2. rezervo / konfirmo / liro"| inv
 
+    order -.->|"order.paid (outbox → Redis Streams)"| redis
+    redis -.->|"XREADGROUP"| worker
+
     queue --> redis
     order --> pgo
     inv --> pgi
+    worker --> pgi
 
     classDef person fill:#08427b,color:#fff,stroke:#052e56
     classDef svc fill:#1168bd,color:#fff,stroke:#0b4884
     classDef infra fill:#6b7280,color:#fff,stroke:#4b5563
     classDef db fill:#f3f4f6,color:#111,stroke:#6b7280
     class buyer person
-    class queue,order,inv svc
+    class queue,order,inv,worker svc
     class edge infra
     class redis,pgo,pgi db
 ```
@@ -161,10 +167,12 @@ sequenceDiagram
     Q-->>O: valid
     O->>I: POST /holds { qty }
     I-->>O: 201 hold  (ose 409 SOLD_OUT)
-    Note over O: pagesa e simuluar
-    O->>I: POST /holds/{id}/confirm
+    Note over O: pagesa e simuluar → order + payment + outbox në 1 transaksion
     O-->>B: 201 { orderId, status: PAID }
+    O--)I: order.paid (asinkron: outbox → Redis Streams → inventory-worker → hold CONFIRMED)
 ```
+
+Detajet e thirrjeve dhe ngjarjeve (timeout, retry, idempotencë): [communication.md](communication.md).
 
 Nëse pagesa refuzohet: `O → I: /holds/{id}/release` dhe blerësi merr `402`.
 Nëse blerësi zhduket: hold skadon pas 5 min dhe biletat kthehen.
@@ -193,9 +201,9 @@ Nëse blerësi zhduket: hold skadon pas 5 min dhe biletat kthehen.
 | Hapi | Çfarë ndërtohet | Si provohet |
 |---|---|---|
 | 1 ✅ | 3 shërbime skelet me `/health` | `bash scripts/health.sh` |
-| 2 | Redis + Postgres në compose, skript seed (500 bileta) | `docker-compose up` |
-| 3 | `join` / `status` / `verify` në queue-service | test FIFO (1.000 join paralel) |
-| 4 | `holds` atomike në inventory, `orders` + pagesë simulim | test: 1.000 porosi → `paid ≤ 500` |
+| 2 ✅ | Redis + Postgres në compose, seed 500 bileta | `docker compose up` |
+| 3 ✅ | `join` / `status` / `verify` në queue-service | `node scripts/buy.js 3` |
+| 4 ✅ | `holds` atomike, `orders` + pagesë simulim, outbox + `order.paid` → worker | `scripts/demo-*.sh`, `npm test` |
 | 5 | NGINX edge: cache + rate limit | `curl -I` tregon `X-Cache-Status: HIT`; 429 kur tejkalohet |
 | 6 | k6 5.000 blerës / 60 s | threshold-et e SLO-ve kalojnë |
 | 7 | Kubernetes (kind) + HPA për queue-service | `kubectl get hpa` gjatë testit k6 |
