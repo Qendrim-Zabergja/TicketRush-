@@ -39,13 +39,23 @@ Kontrolli i `/health`: `bash scripts/health.sh` · contract tests: `npm install 
 
 Pa Docker (Node ≥ 18): `node services/queue-service/server.js` (dhe njësoj për dy të tjerat).
 
+## Kubernetes (kind)
+```bash
+bash scripts/deploy-kind.sh                               # krijon klasterin, ndërton imazhet, vendos sistemin
+kubectl get pods -n ticketrush
+bash scripts/rolling-update-test.sh inventory-service 60 10   # rolling update nën ngarkesë
+```
+Shërbimet: `localhost:30081` (queue), `:30082` (inventory), `:30083` (order).
+Rolling update i matur: [docs/rolling-update.md](docs/rolling-update.md) · fshirja: `bash scripts/deploy-kind.sh --delete`.
+
 ## Struktura
 ```
 contracts/          OpenAPI 3 për çdo shërbim
 docs/               SLO, arkitektura (C4), ADR, rreziqet, ditari
 services/           queue-service, inventory-service, order-service
 contracts/events/   skemat JSON të ngjarjeve (order.paid v1)
-scripts/            health.sh, buy.js, demo-duplicate.sh, demo-consumer-down.sh
+k8s/                manifestet Kubernetes (Deployment + Service + probes + resources)
+scripts/            deploy-kind.sh, rolling-update-test.sh, load.js, demo-*.sh, buy.js, health.sh
 tests/contract/     contract tests (npm test)
 tests/load/         skriptet k6 (matja e SLO-ve)
 ```
