@@ -1,0 +1,67 @@
+# inventory-worker: consumer of order.paid (Redis Streams) → confirms holds. Same image as inventory-service, no Service.
+# Zero-downtime rolling update: maxUnavailable 0 + readinessProbe + preStop drain + graceful SIGTERM in the app.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inventory-worker
+  labels: { app: inventory-worker, app.kubernetes.io/part-of: ticketrush }
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  minReadySeconds: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0   # never fewer ready pods than desired during an update
+      maxSurge: 1         # start one new pod, wait until Ready, then stop one old pod
+  selector:
+    matchLabels: { app: inventory-worker }
+  template:
+    metadata:
+      labels: { app: inventory-worker }
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000      # the `node` user from the Dockerfile
+      containers:
+        - name: inventory-worker
+          image: ticketrush/inventory-service:0.3.0
+          imagePullPolicy: IfNotPresent
+          command: ["node", "worker.js"]
+          ports: [{ name: http, containerPort: 8084 }]
+          env:
+            - { name: PORT, value: "8084" }
+            - { name: APP_VERSION, value: "v1" }
+            - name: DATABASE_URL
+              valueFrom: { secretKeyRef: { name: ticketrush-db, key: INVENTORY_DATABASE_URL } }
+          envFrom:
+            - configMapRef: { name: ticketrush-config }
+          # startup: up to 120 s for Postgres/Redis to come up (the app retries the connection meanwhile)
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          # readiness: "can I take traffic NOW?" → checks Postgres/Redis; NotReady pods get no Service traffic
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 2
+            successThreshold: 1
+          # liveness: "is the process stuck?" → only /health, so a DB outage does NOT restart the pods
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              # give kube-proxy time to remove this pod from the Service before SIGTERM arrives
+              exec: { command: ["sleep", "5"] }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }

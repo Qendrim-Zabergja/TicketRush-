@@ -1,0 +1,75 @@
+# queue-service: FIFO queue (Redis). Owner of q:* keys.
+# Zero-downtime rolling update: maxUnavailable 0 + readinessProbe + preStop drain + graceful SIGTERM in the app.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: queue-service
+  labels: { app: queue-service, app.kubernetes.io/part-of: ticketrush }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  minReadySeconds: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0   # never fewer ready pods than desired during an update
+      maxSurge: 1         # start one new pod, wait until Ready, then stop one old pod
+  selector:
+    matchLabels: { app: queue-service }
+  template:
+    metadata:
+      labels: { app: queue-service }
+    spec:
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000      # the `node` user from the Dockerfile
+      containers:
+        - name: queue-service
+          image: ticketrush/queue-service:0.3.0
+          imagePullPolicy: IfNotPresent
+          ports: [{ name: http, containerPort: 8081 }]
+          env:
+            - { name: PORT, value: "8081" }
+            - { name: APP_VERSION, value: "v1" }
+            - { name: SALE_OPEN, value: "true" }
+            - { name: ADMIT_PER_SECOND, value: "50" }
+          envFrom:
+            - configMapRef: { name: ticketrush-config }
+          # startup: up to 120 s for Postgres/Redis to come up (the app retries the connection meanwhile)
+          startupProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 2
+            failureThreshold: 60
+          # readiness: "can I take traffic NOW?" → checks Postgres/Redis; NotReady pods get no Service traffic
+          readinessProbe:
+            httpGet: { path: /ready, port: http }
+            periodSeconds: 2
+            timeoutSeconds: 2
+            failureThreshold: 2
+            successThreshold: 1
+          # liveness: "is the process stuck?" → only /health, so a DB outage does NOT restart the pods
+          livenessProbe:
+            httpGet: { path: /health, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 2
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              # give kube-proxy time to remove this pod from the Service before SIGTERM arrives
+              exec: { command: ["sleep", "5"] }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: queue-service
+  labels: { app: queue-service, app.kubernetes.io/part-of: ticketrush }
+spec:
+  selector: { app: queue-service }
+  ports: [{ name: http, port: 8081, targetPort: http }]

@@ -1,0 +1,33 @@
+# Shared configuration. No namespace here on purpose: deploy-kind.sh applies everything with -n ticketrush.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ticketrush-config
+  labels: { app.kubernetes.io/part-of: ticketrush }
+data:
+  REDIS_URL: redis://redis:6379
+  EVENT_ID: concert-2026
+  QUEUE_URL: http://queue-service:8081
+  INVENTORY_URL: http://inventory-service:8082
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ticketrush-db
+  labels: { app.kubernetes.io/part-of: ticketrush }
+type: Opaque
+stringData:
+  POSTGRES_PASSWORD: postgres
+  INVENTORY_DATABASE_URL: postgres://postgres:postgres@postgres:5432/inventory
+  ORDERS_DATABASE_URL: postgres://postgres:postgres@postgres:5432/orders
+---
+# Same SQL as db/init/01-databases.sql: one Postgres, two databases (one per service).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: postgres-init
+  labels: { app.kubernetes.io/part-of: ticketrush }
+data:
+  01-databases.sql: |
+    CREATE DATABASE inventory;
+    CREATE DATABASE orders;
