@@ -5,7 +5,7 @@
 // Async: order.paid → outbox (same transaction) → Redis Streams → inventory-worker
 const crypto = require('node:crypto');
 const { createClient } = require('redis');
-const { createApp, HttpError, log } = require('./http');
+const { createApp, HttpError, log, withRetry } = require('./http');
 const { pool, migrate, tx } = require('./db');
 const { buildOrderPaid } = require('./events');
 const { startRelay } = require('./outbox-relay');
@@ -48,7 +48,7 @@ const toOrder = (r, payment) => ({
   ...(payment ? { payment } : {}),
 });
 
-const app = createApp(SERVICE);
+const app = createApp(SERVICE, { ready: async () => { await pool.query('SELECT 1'); await redis.ping(); } });
 
 app.route('POST', '/orders', async ({ body, headers }) => {
   const idemKey = headers['idempotency-key'];
@@ -118,13 +118,11 @@ app.route('GET', '/orders/{orderId}', async ({ params }) => {
 });
 
 (async () => {
-  await migrate();
-  await redis.connect();
+  await withRetry('postgres migrate', () => migrate(), { service: SERVICE });
+  await withRetry('redis connect', () => redis.connect(), { service: SERVICE });
   startRelay(redis, SERVICE);
   const server = app.listen(PORT);
   for (const sig of ['SIGTERM', 'SIGINT']) {
-    process.on(sig, () => server.close(async () => {
-      await redis.quit().catch(() => {}); await pool.end().catch(() => {}); process.exit(0);
-    }));
+    process.on(sig, () => app.shutdown(server, async () => { await redis.quit().catch(() => {}); await pool.end(); }));
   }
 })().catch((e) => { log(SERVICE, { level: 'fatal', msg: e.message }); process.exit(1); });

@@ -4,8 +4,8 @@
 //           + idempotent effect (processed_events in the SAME transaction) = effectively once.
 const os = require('node:os');
 const { createClient } = require('redis');
-const { createApp, log } = require('./http');
-const { migrate, tx } = require('./db');
+const { createApp, log, withRetry } = require('./http');
+const { pool, migrate, tx } = require('./db');
 const { parseOrderPaid, ContractError } = require('./order-paid');
 
 const SERVICE = 'inventory-worker';
@@ -86,10 +86,10 @@ async function loop() {
 }
 
 (async () => {
-  await migrate();
-  await redis.connect();
+  await withRetry('postgres migrate', () => migrate(), { service: SERVICE });
+  await withRetry('redis connect', () => redis.connect(), { service: SERVICE });
   await ensureGroup();
-  createApp(SERVICE).listen(PORT); // /health for compose
+  createApp(SERVICE, { ready: async () => { await pool.query('SELECT 1'); await redis.ping(); } }).listen(PORT);
   log(SERVICE, { msg: `consuming ${STREAM} as ${GROUP}/${CONSUMER}` });
   await loop();
 })().catch((e) => { log(SERVICE, { level: 'fatal', msg: e.message }); process.exit(1); });

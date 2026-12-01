@@ -3,7 +3,7 @@
 // Data owner of: Redis keys q:* (see docs/architecture.md and ADR-0003).
 const crypto = require('node:crypto');
 const { createClient } = require('redis');
-const { createApp, HttpError, log } = require('./http');
+const { createApp, HttpError, log, withRetry } = require('./http');
 
 const SERVICE = 'queue-service';
 const PORT = Number(process.env.PORT) || 8081;
@@ -27,7 +27,7 @@ async function admittedUpTo(eventId) {
   return Number(await redis.get(k.admitted(eventId))) || 0;
 }
 
-const app = createApp(SERVICE);
+const app = createApp(SERVICE, { ready: () => redis.ping() });
 
 // POST /queue/join — hot path, SLO p95 <= 200 ms: one INCR + one HSET.
 app.route('POST', '/queue/join', async ({ body }) => {
@@ -86,11 +86,11 @@ async function admitTick() {
 }
 
 (async () => {
-  await redis.connect();
+  await withRetry('redis connect', () => redis.connect(), { service: SERVICE });
   if (process.env.SALE_OPEN === 'true') await redis.set(k.open(EVENT_ID), '1');
   setInterval(admitTick, 1000);
   const server = app.listen(PORT);
   for (const sig of ['SIGTERM', 'SIGINT']) {
-    process.on(sig, () => server.close(async () => { await redis.quit().catch(() => {}); process.exit(0); }));
+    process.on(sig, () => app.shutdown(server, () => redis.quit()));
   }
 })().catch((e) => { log(SERVICE, { level: 'fatal', msg: e.message }); process.exit(1); });

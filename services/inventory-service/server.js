@@ -2,7 +2,7 @@
 // inventory-service — tickets and holds. Contract: contracts/inventory-service.openapi.yaml
 // Invariant: available >= 0, never oversell (ADR-0002).
 const crypto = require('node:crypto');
-const { createApp, HttpError, log } = require('./http');
+const { createApp, HttpError, log, withRetry } = require('./http');
 const { pool, migrate, tx } = require('./db');
 
 const SERVICE = 'inventory-service';
@@ -15,7 +15,7 @@ const toHold = (r) => r && ({
   status: r.status, expiresAt: r.expires_at,
 });
 
-const app = createApp(SERVICE);
+const app = createApp(SERVICE, { ready: () => pool.query('SELECT 1') });
 
 app.route('GET', '/events/{eventId}/availability', async ({ params }) => {
   const { rows } = await pool.query(
@@ -76,9 +76,9 @@ app.route('GET', '/holds/{holdId}', async ({ params }) => {
 });
 
 (async () => {
-  await migrate(EVENT_ID, TOTAL);
+  await withRetry('postgres migrate', () => migrate(EVENT_ID, TOTAL), { service: SERVICE });
   const server = app.listen(PORT);
   for (const sig of ['SIGTERM', 'SIGINT']) {
-    process.on(sig, () => server.close(async () => { await pool.end().catch(() => {}); process.exit(0); }));
+    process.on(sig, () => app.shutdown(server, () => pool.end()));
   }
 })().catch((e) => { log(SERVICE, { level: 'fatal', msg: e.message }); process.exit(1); });
