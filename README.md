@@ -64,7 +64,8 @@ test  ──►  build + push (3 imazhe në ghcr.io, tag = SHA i commit-it)  ─
   `order.paid` mbërrin te worker-i (`sold` +1). Lokalisht: `bash scripts/smoke.sh`.
 - **Rollback**: [docs/rollback.md](docs/rollback.md) · demo: `bash scripts/rollback-demo.sh` · vendimi: [ADR-0007](docs/adr/0007-ci-cd-github-actions-ghcr-kind.md).
 
-**Ekzekutim i suksesshëm i pipeline-it:** [GitHub Actions → CI](https://github.com/Qendrim-Zabergja/TicketRush-/actions/workflows/ci.yml)
+**Ekzekutim i suksesshëm i pipeline-it:** [CI run #1 — Success, 3m 59s](https://github.com/Qendrim-Zabergja/TicketRush-/actions/runs/48321611190)
+(test 15 s → build + push 3 imazhe → deploy në kind + smoke 2m 48s) · të gjitha: [Actions → CI](https://github.com/Qendrim-Zabergja/TicketRush-/actions/workflows/ci.yml)
 
 ### Mbrojtja e `main`
 Rregulli (ruleset "protect-main" te Settings → Rules → Rulesets, kur llogaria e lejon për repo private):
