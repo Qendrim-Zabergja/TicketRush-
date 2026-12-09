@@ -1,5 +1,7 @@
 # TicketRush — Biletat për koncert (flash sale)
 
+[![CI](https://github.com/Qendrim-Zabergja/TicketRush-/actions/workflows/ci.yml/badge.svg)](https://github.com/Qendrim-Zabergja/TicketRush-/actions/workflows/ci.yml)
+
 ## Ideja
 Shitje e shpejtë biletash për një koncert në qytet. Kur hapet shitja, të gjithë blerësit hyjnë
 në një **radhë pritjeje virtuale**, pranohen me radhë (FIFO) dhe blejnë biletat nga një inventar
@@ -48,6 +50,32 @@ bash scripts/rolling-update-test.sh inventory-service 60 10   # rolling update n
 Shërbimet: `localhost:30081` (queue), `:30082` (inventory), `:30083` (order).
 Rolling update i matur: [docs/rolling-update.md](docs/rolling-update.md) · fshirja: `bash scripts/deploy-kind.sh --delete`.
 
+## CI/CD (GitHub Actions)
+Çdo push kalon nëpër [`.github/workflows/ci.yml`](.github/workflows/ci.yml):
+
+```
+test  ──►  build + push (3 imazhe në ghcr.io, tag = SHA i commit-it)  ──►  deploy në kind brenda CI  ──►  smoke test
+```
+- **test**: `npm ci` (çdo lockfile), `node --check`, contract tests (`npm test`). Nëse dështon, **asgjë s'ndërtohet dhe s'vendoset**.
+- **build**: `docker/build-push-action` → `ghcr.io/qendrim-zabergja/ticketrush-<shërbimi>:<sha>` (me `GITHUB_TOKEN`, pa fjalëkalime).
+- **deploy**: `helm/kind-action` krijon klasterin me të njëjtin `scripts/kind-config.yaml`, tërheq imazhet nga ghcr.io,
+  `kubectl apply` manifestet e `k8s/` me imazhin e këtij commit-i, pret rollout-in.
+- **smoke**: [`scripts/smoke.sh`](scripts/smoke.sh) — /health + /ready, radha → ADMITTED → `POST /orders` 201 PAID →
+  `order.paid` mbërrin te worker-i (`sold` +1). Lokalisht: `bash scripts/smoke.sh`.
+- **Rollback**: [docs/rollback.md](docs/rollback.md) · demo: `bash scripts/rollback-demo.sh` · vendimi: [ADR-0007](docs/adr/0007-ci-cd-github-actions-ghcr-kind.md).
+
+**Ekzekutim i suksesshëm i pipeline-it:** [GitHub Actions → CI](https://github.com/Qendrim-Zabergja/TicketRush-/actions/workflows/ci.yml)
+
+### Mbrojtja e `main`
+Rregulli (ruleset "protect-main" te Settings → Rules → Rulesets, kur llogaria e lejon për repo private):
+- asnjë push direkt në `main`: ndryshimet hyjnë vetëm me **pull request**;
+- PR-ja bashkohet vetëm kur check-u **`test`** i CI-së është i gjelbër;
+- s'lejohet `force push` dhe fshirja e `main`.
+
+Nëse ruleset-i s'është i disponueshëm (repo private pa GitHub Pro), e zbatojmë të njëjtin rregull me disiplinë:
+punojmë në degë `feat/*`, hapim PR drejt `main`, dhe bashkojmë vetëm pasi CI-ja të jetë ✓ (pipeline-i nis
+edhe për `pull_request` drejt `main`).
+
 ## Struktura
 ```
 contracts/          OpenAPI 3 për çdo shërbim
@@ -55,7 +83,8 @@ docs/               SLO, arkitektura (C4), ADR, rreziqet, ditari
 services/           queue-service, inventory-service, order-service
 contracts/events/   skemat JSON të ngjarjeve (order.paid v1)
 k8s/                manifestet Kubernetes (Deployment + Service + probes + resources)
-scripts/            deploy-kind.sh, rolling-update-test.sh, load.js, demo-*.sh, buy.js, health.sh
+.github/workflows/  ci.yml: test → build+push ghcr.io → deploy kind → smoke
+scripts/            deploy-kind.sh, smoke.sh, rollback-demo.sh, rolling-update-test.sh, load.js, demo-*.sh, buy.js, health.sh
 tests/contract/     contract tests (npm test)
 tests/load/         skriptet k6 (matja e SLO-ve)
 ```
