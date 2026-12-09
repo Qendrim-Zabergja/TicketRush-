@@ -12,7 +12,7 @@ function buildOrderPaid(order, now = new Date()) {
     data: {
       order_id: order.id,
       event_id: order.eventId,
-      holdId: order.holdId,
+      hold_id: order.holdId,
       quantity: order.quantity,
       amount_cents: order.amountCents,
       buyer_email: order.buyerEmail,
