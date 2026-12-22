@@ -34,9 +34,9 @@ sequenceDiagram
     B->>O: POST /orders (Idempotency-Key, X-Queue-Token)
     rect rgb(230,240,255)
     Note over O,I: SINKRONE — me timeout
-    O->>Q: POST /admissions/verify (timeout 300 ms, 0 retry)
+    O->>Q: POST /admissions/verify (timeout 300 ms, 2 retry, idempotent nga Idempotency-Key)
     Q-->>O: 200 valid
-    O->>I: POST /holds (timeout 500 ms, 1 retry, idempotent nga orderId)
+    O->>I: POST /holds (timeout 500 ms, 2 retry, idempotent nga orderId)
     I->>IDB: UPDATE available = available - qty WHERE available >= qty
     I-->>O: 201 hold (HELD)
     end
@@ -69,12 +69,14 @@ sequenceDiagram
 
 | Nga → Te | Endpoint | Timeout | Retry | Kur dështon |
 |---|---|---|---|---|
-| order → queue | `POST /admissions/verify` | **300 ms** | 0 (verify e shënon token-in si të përdorur) | `503 QUEUE_UNAVAILABLE` + `Retry-After: 2` |
-| order → inventory | `POST /holds` | **500 ms** | 1 (i sigurt: `orderId` është unik → i njëjti hold) | `503 INVENTORY_UNAVAILABLE` + `Retry-After: 2` |
-| order → inventory | `POST /holds/{id}/release` | 500 ms | 0 | hold-i skadon vetë pas 5 min (F3: job skadimi) |
+| order → queue | `POST /admissions/verify` | **300 ms** | 2 (i sigurt: token-i lidhet me `Idempotency-Key`) | `503 QUEUE_UNAVAILABLE` + `Retry-After: 2` |
+| order → inventory | `POST /holds` | **500 ms** | 2 (i sigurt: `orderId` rrjedh nga `Idempotency-Key` → i njëjti hold) | `503 INVENTORY_UNAVAILABLE` + `Retry-After: 2` |
+| order → inventory | `POST /holds/{id}/release` | 500 ms | 2 (i sigurt: lirohet vetëm një hold HELD) | gabim në log me `holdId`; hold-i mbetet HELD (job-i i skadimit s'është ndërtuar ende) |
 
 Timeout-i zbatohet me `AbortSignal.timeout(ms)` te `fetch` (shih `services/order-service/server.js`).
-Buxheti: 300 + 2×500 = 1.300 ms në rastin më të keq; normalisht < 50 ms.
+Retry ka backoff eksponencial + jitter (25–50 ms, 50–100 ms) dhe asnjë provë e re s'nis pas 1,5 s. Çdo varësi ka
+circuit breaker: 5 dështime radhazi → 5 s OPEN, ku kërkesat marrin 503 menjëherë ([ADR-0008](adr/0008-rezilienca-dhe-observabiliteti.md)).
+Rasti më i keq: ~1,05 s për queue + ~1,65 s për inventory; normalisht < 50 ms.
 
 ---
 
@@ -102,6 +104,7 @@ Buxheti: 300 + 2×500 = 1.300 ms në rastin më të keq; normalisht < 50 ms.
 }
 ```
 Në stream shkon si fusha: `message_id`, `type`, `payload` (JSON-i i plotë më lart).
+Që nga F5 edhe `traceparent` dhe `request_id` (opsionale, **jashtë** payload-it të kontratës): worker-i vazhdon të njëjtën gjurmë.
 
 **Efekti te konsumuesi:** hold-i kalon `HELD → CONFIRMED` dhe `ticket_pools.sold += quantity`.
 

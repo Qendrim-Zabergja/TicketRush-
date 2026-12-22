@@ -37,9 +37,9 @@ node scripts/buy.js 3
 docker compose down
 ```
 `node scripts/buy.js 3` simulon 3 blerës: hyjnë në radhë → pranohen → blejnë.
-Kontrolli i `/health`: `bash scripts/health.sh` · contract tests: `npm install && npm test`.
+Kontrolli i `/health`: `bash scripts/health.sh` · testet: `npm install && npm test`.
 
-Pa Docker (Node ≥ 18): `node services/queue-service/server.js` (dhe njësoj për dy të tjerat).
+Pa Docker (Node ≥ 20, pas `npm ci` në çdo shërbim): `node services/queue-service/server.js` (dhe njësoj për dy të tjerat).
 
 ## Kubernetes (kind)
 ```bash
@@ -77,6 +77,22 @@ Nëse ruleset-i s'është i disponueshëm (repo private pa GitHub Pro), e zbatoj
 punojmë në degë `feat/*`, hapim PR drejt `main`, dhe bashkojmë vetëm pasi CI-ja të jetë ✓ (pipeline-i nis
 edhe për `pull_request` drejt `main`).
 
+## Rezilienca dhe observabiliteti (F5)
+`docker compose up -d --build` nis edhe monitorimin:
+
+| Çka | Ku | Çfarë sheh |
+|---|---|---|
+| Grafana | http://localhost:3000 | Dashboard **TicketRush — RED, resilience, alerts** (pa login, vetëm lokalisht) |
+| Prometheus | http://localhost:9090/alerts | 8 alarme nga [docs/slo.md](docs/slo.md): `ServiceDown`, `CircuitBreakerOpen`, `HighErrorRate`… |
+| Jaeger | http://localhost:16686 | Një blerje si një gjurmë: order → queue → inventory → worker |
+
+- **Rezilienca:** timeout në çdo thirrje, retry me backoff eksponencial + jitter, circuit breaker, retry idempotente
+  ([`resilience.js`](services/order-service/resilience.js), [ADR-0008](docs/adr/0008-rezilienca-dhe-observabiliteti.md)).
+- **Chaos:** `node scripts/chaos.js` e ngrin `inventory-service` për 30 s nën ngarkesë. Me circuit breaker, p95 i
+  `POST /orders` gjatë prishjes ra nga **1662 ms në 14 ms**, me 0 porosi të humbura ose të dyfishta
+  ([raporti](docs/chaos/2026-12-22-inventory-ngrirje-30s.md)).
+- **Loget** janë JSON me `request_id` (header `X-Request-Id`) dhe `trace_id`: `docker compose logs | grep <trace_id>`.
+
 ## Struktura
 ```
 contracts/          OpenAPI 3 për çdo shërbim
@@ -85,7 +101,10 @@ services/           queue-service, inventory-service, order-service
 contracts/events/   skemat JSON të ngjarjeve (order.paid v1)
 k8s/                manifestet Kubernetes (Deployment + Service + probes + resources)
 .github/workflows/  ci.yml: test → build+push ghcr.io → deploy kind → smoke
-scripts/            deploy-kind.sh, smoke.sh, rollback-demo.sh, rolling-update-test.sh, load.js, demo-*.sh, buy.js, health.sh
+observability/      prometheus.yml, alerts.yml, grafana/ (datasources + dashboard RED)
+docs/chaos/         eksperimentet chaos (hipoteza, para/pas)
+scripts/            chaos.js, deploy-kind.sh, smoke.sh, rollback-demo.sh, rolling-update-test.sh, load.js, demo-*.sh, buy.js, health.sh
 tests/contract/     contract tests (npm test)
+tests/resilience/   unit teste për backoff, retry dhe circuit breaker
 tests/load/         skriptet k6 (matja e SLO-ve)
 ```
