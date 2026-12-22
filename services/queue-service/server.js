@@ -3,7 +3,8 @@
 // Data owner of: Redis keys q:* (see docs/architecture.md and ADR-0003).
 const crypto = require('node:crypto');
 const { createClient } = require('redis');
-const { createApp, HttpError, log, withRetry } = require('./http');
+const { createApp, HttpError, log, withRetry, promClient } = require('./http');
+const { redisOptions } = require('./resilience');
 
 const SERVICE = 'queue-service';
 const PORT = Number(process.env.PORT) || 8081;
@@ -11,7 +12,8 @@ const EVENT_ID = process.env.EVENT_ID || 'concert-2026';
 const ADMIT_PER_SECOND = Number(process.env.ADMIT_PER_SECOND) || 50;
 const TOKEN_TTL_S = 3600;
 
-const redis = createClient({ url: process.env.REDIS_URL || 'redis://localhost:6379' });
+// Fails fast while Redis is down (→ 503) and reconnects with backoff + jitter (resilience.js).
+const redis = createClient(redisOptions(process.env.REDIS_URL || 'redis://localhost:6379'));
 redis.on('error', (e) => log(SERVICE, { level: 'error', msg: `redis: ${e.message}` }));
 
 const k = {
@@ -22,6 +24,18 @@ const k = {
   token: (t) => `q:tok:${t}`,
   used: (t) => `q:used:${t}`,
 };
+
+const joined = new promClient.Counter({ name: 'queue_joined_total', help: 'Buyers who joined the queue' });
+// Queue length = joined − admitted, read from Redis at scrape time.
+new promClient.Gauge({
+  name: 'queue_waiting', help: 'Buyers waiting (seq − admitted_upto)',
+  async collect() {
+    try {
+      const [seq, upto] = await Promise.all([redis.get(k.seq(EVENT_ID)), redis.get(k.admitted(EVENT_ID))]);
+      this.set(Math.max(0, (Number(seq) || 0) - (Number(upto) || 0)));
+    } catch { /* Redis down: keep the last value */ }
+  },
+});
 
 async function admittedUpTo(eventId) {
   return Number(await redis.get(k.admitted(eventId))) || 0;
@@ -43,6 +57,7 @@ app.route('POST', '/queue/join', async ({ body }) => {
     .expire(k.token(token), TOKEN_TTL_S)
     .exec();
 
+  joined.inc();
   const position = Math.max(0, seq - (await admittedUpTo(eventId)));
   return { status: 202, body: { token, seq, position, joinedAt } };
 });
@@ -61,15 +76,20 @@ app.route('GET', '/queue/status/{token}', async ({ params }) => {
 });
 
 // POST /admissions/verify — called synchronously by order-service. One order per token.
+// Idempotent (F5): the token is bound to the purchase's idempotencyKey. The SAME purchase may verify again
+// (order-service retry after a timeout, or the buyer retrying after a 503) → 200; a DIFFERENT purchase → TOKEN_USED.
 app.route('POST', '/admissions/verify', async ({ body }) => {
-  const { token, eventId } = body;
+  const { token, eventId, idempotencyKey } = body;
   if (!token || !eventId) throw new HttpError(422, 'VALIDATION', 'token and eventId are required');
   const t = await redis.hGetAll(k.token(token));
   if (!t.seq || t.eventId !== eventId) throw new HttpError(403, 'TOKEN_INVALID', 'Token does not exist for this event');
   const seq = Number(t.seq);
   if (seq > (await admittedUpTo(eventId))) throw new HttpError(403, 'NOT_ADMITTED', 'Token is still waiting in the queue');
-  const firstUse = await redis.set(k.used(token), '1', { NX: true, EX: TOKEN_TTL_S });
-  if (!firstUse) throw new HttpError(403, 'TOKEN_USED', 'Token was already used for an order');
+  const owner = idempotencyKey ? `key:${idempotencyKey}` : '1';
+  const firstUse = await redis.set(k.used(token), owner, { NX: true, EX: TOKEN_TTL_S });
+  if (!firstUse && (!idempotencyKey || (await redis.get(k.used(token))) !== owner)) {
+    throw new HttpError(403, 'TOKEN_USED', 'Token was already used for an order');
+  }
   return { status: 200, body: { valid: true, seq } };
 });
 

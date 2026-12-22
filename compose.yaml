@@ -1,9 +1,12 @@
 # TicketRush — F2: 3 services + inventory worker + Redis (queue data + Redis Streams broker) + Postgres
+# F5: + Jaeger (traces, OTLP) + Prometheus (metrics, alerts) + Grafana (RED dashboard). See observability/ and ADR-0008.
 name: ticketrush
 
 x-node-env: &node-env
   REDIS_URL: redis://redis:6379
   EVENT_ID: concert-2026
+  # OpenTelemetry: services/*/tracing.js sends spans to Jaeger over OTLP/HTTP
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
 
 services:
   redis:
@@ -37,6 +40,7 @@ services:
     ports: ["8081:8081"]
     environment:
       <<: *node-env
+      OTEL_SERVICE_NAME: queue-service
       PORT: "8081"
       SALE_OPEN: "true"
       ADMIT_PER_SECOND: "50"
@@ -48,6 +52,7 @@ services:
     ports: ["8082:8082"]
     environment:
       <<: *node-env
+      OTEL_SERVICE_NAME: inventory-service
       PORT: "8082"
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/inventory
       TOTAL_TICKETS: "500"
@@ -57,9 +62,10 @@ services:
   # Same image as inventory-service, different process: consumes order.paid from Redis Streams.
   inventory-worker:
     build: ./services/inventory-service
-    command: ["node", "worker.js"]
+    command: ["node", "--require", "./tracing.js", "worker.js"]
     environment:
       <<: *node-env
+      OTEL_SERVICE_NAME: inventory-worker
       PORT: "8084"
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/inventory
     healthcheck:
@@ -77,17 +83,51 @@ services:
     ports: ["8083:8083"]
     environment:
       <<: *node-env
+      OTEL_SERVICE_NAME: order-service
       PORT: "8083"
       DATABASE_URL: postgres://postgres:postgres@postgres:5432/orders
       QUEUE_URL: http://queue-service:8081
       INVENTORY_URL: http://inventory-service:8082
       QUEUE_TIMEOUT_MS: "300"
       INVENTORY_TIMEOUT_MS: "500"
+      # Resilience (ADR-0008): retries with backoff+jitter inside a 1.5 s deadline, circuit breaker 5 failures → open 5 s.
+      DEP_RETRIES: "2"
+      DEP_DEADLINE_MS: "1500"
+      CB_ENABLED: "${CB_ENABLED:-true}"   # CB_ENABLED=false docker compose up -d → "before" run of the chaos experiment
+      CB_FAILURES: "5"
+      CB_OPEN_MS: "5000"
     depends_on:
       postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
       queue-service: { condition: service_healthy }
       inventory-service: { condition: service_healthy }
+
+  # ---------- Observability (F5) ----------
+  jaeger:
+    image: jaegertracing/jaeger:2.19.0   # OTLP on 4318 + UI on :16686, in-memory. Not newer: 2.21+ drops /api/*, which Grafana's Jaeger datasource needs
+    ports: ["16686:16686", "4318:4318"]
+
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--web.enable-lifecycle"]
+    ports: ["9090:9090"]
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./observability/alerts.yml:/etc/prometheus/alerts.yml:ro
+
+  grafana:
+    image: grafana/grafana:13.2.8
+    ports: ["3000:3000"]
+    environment:
+      # Local demo only: anonymous admin, no login screen, no password in the repo.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/ticketrush-red.json
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on: [prometheus, jaeger]
 
 volumes:
   redis-data:

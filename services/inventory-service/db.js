@@ -2,7 +2,14 @@
 // inventory DB — owned only by inventory-service (API + worker).
 const { Pool } = require('pg');
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 10 });
+// Timeouts on every DB call (F5): never wait forever for a connection or a query.
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL, max: 10,
+  connectionTimeoutMillis: Number(process.env.PG_CONNECT_TIMEOUT_MS) || 2000, // waiting for a free/new connection
+  query_timeout: Number(process.env.PG_QUERY_TIMEOUT_MS) || 3000,             // client side: give up on the answer
+  statement_timeout: Number(process.env.PG_QUERY_TIMEOUT_MS) || 3000,         // server side: Postgres cancels the query
+});
+pool.on('error', () => {}); // an idle client lost its connection (DB restart): the pool replaces it, don't crash
 
 async function migrate(eventId, total) {
   await pool.query(`

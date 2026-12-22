@@ -2,7 +2,14 @@
 // orders DB — owned only by order-service.
 const { Pool } = require('pg');
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 10 });
+// Timeouts on every DB call (F5): never wait forever for a connection or a query.
+const pool = new Pool({
+  connectionString: process.env.DATABASE_URL, max: 10,
+  connectionTimeoutMillis: Number(process.env.PG_CONNECT_TIMEOUT_MS) || 2000, // waiting for a free/new connection
+  query_timeout: Number(process.env.PG_QUERY_TIMEOUT_MS) || 3000,             // client side: give up on the answer
+  statement_timeout: Number(process.env.PG_QUERY_TIMEOUT_MS) || 3000,         // server side: Postgres cancels the query
+});
+pool.on('error', () => {}); // an idle client lost its connection (DB restart): the pool replaces it, don't crash
 
 async function migrate() {
   await pool.query(`
@@ -34,6 +41,8 @@ async function migrate() {
       published_at timestamptz
     );
     CREATE INDEX IF NOT EXISTS outbox_unpublished ON outbox (id) WHERE published_at IS NULL;
+    -- F5 (add-only): W3C trace context + request id of the request that wrote the event → the trace continues in the worker.
+    ALTER TABLE outbox ADD COLUMN IF NOT EXISTS trace_context jsonb;
   `);
 }
 

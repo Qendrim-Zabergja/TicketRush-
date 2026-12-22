@@ -28,7 +28,7 @@ spec:
         - name: inventory-worker
           image: ticketrush/inventory-service:0.3.0
           imagePullPolicy: IfNotPresent
-          command: ["node", "worker.js"]
+          command: ["node", "--require", "./tracing.js", "worker.js"]
           ports: [{ name: http, containerPort: 8084 }]
           env:
             - { name: PORT, value: "8084" }

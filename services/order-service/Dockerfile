@@ -7,4 +7,4 @@ ENV PORT=8083
 EXPOSE 8083
 USER node
 HEALTHCHECK --interval=3s --timeout=2s --start-period=5s --retries=10 CMD wget -qO- http://127.0.0.1:$PORT/health || exit 1
-CMD ["node", "server.js"]
+CMD ["node", "--require", "./tracing.js", "server.js"]

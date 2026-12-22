@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: inventory-service
-  version: 0.1.0
+  version: 0.3.0
   description: |
     Inventari i biletave dhe rezervimet (holds). Pronar i të dhënave: ticket_pools, holds (Postgres `inventory`).
     Invarianti: available >= 0, kurrë mbishitje — shih ADR-0002.
@@ -18,6 +18,18 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Health" }
+  /metrics:
+    get:
+      summary: Metrika Prometheus (F5)
+      operationId: metrics
+      description: |
+        Format teksti Prometheus: `http_requests_total`, `http_request_duration_seconds` (histogram, RED) dhe metrika
+        të shërbimit. Çdo përgjigje HTTP ka header-in `X-Request-Id` (correlation id; ruhet nëse e dërgon thirrësi).
+      responses:
+        "200":
+          description: Metrikat
+          content:
+            text/plain: { schema: { type: string } }
   /events/{eventId}/availability:
     get:
       summary: Disponueshmëria (publike, cache 2 s)
