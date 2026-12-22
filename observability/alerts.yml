@@ -1,0 +1,71 @@
+# Alert rules (Prometheus). Thresholds come from docs/slo.md; `for:` is short so the 30 s chaos demo can fire them.
+# Probe/scrape routes (/health, /ready, /metrics) are excluded from every RED expression.
+groups:
+  - name: ticketrush-availability
+    rules:
+      - alert: ServiceDown
+        expr: up{job=~"queue-service|inventory-service|inventory-worker|order-service"} == 0
+        for: 15s
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }} is down (Prometheus cannot scrape it)"
+          description: "No /metrics answer from {{ $labels.instance }} for 15 s."
+
+      - alert: HighErrorRate
+        expr: |
+          sum by (job) (rate(http_requests_total{status=~"5..", route!~"/health|/ready|/metrics"}[30s]))
+            / sum by (job) (rate(http_requests_total{route!~"/health|/ready|/metrics"}[30s])) > 0.05
+        for: 5s
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.job }}: {{ $value | humanizePercentage }} of requests fail with 5xx (SLO 4 allows 0.5%)"
+
+      - alert: CircuitBreakerOpen
+        # > 0 = open OR half-open: during an outage the state flips OPEN <-> HALF_OPEN every 5 s; "== 2" would reset the alert.
+        expr: max by (target) (circuit_breaker_state) > 0
+        for: 0s   # the breaker itself already waited for 5 failures in a row
+        labels: { severity: warning }
+        annotations:
+          summary: "order-service stopped calling {{ $labels.target }} (circuit OPEN): orders fail fast with 503"
+
+  - name: ticketrush-latency
+    rules:
+      - alert: QueueJoinLatencyHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="queue-service", route="/queue/join"}[1m]))) > 0.2
+        for: 30s
+        labels: { severity: warning }
+        annotations:
+          summary: "p95 of POST /queue/join is {{ $value | humanizeDuration }} (SLO 2: ≤ 200 ms)"
+
+      - alert: OrderLatencyHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket{job="order-service", route="/orders"}[1m]))) > 0.8
+        for: 30s
+        labels: { severity: warning }
+        annotations:
+          summary: "p95 of POST /orders is {{ $value | humanizeDuration }} (SLO 5: ≤ 800 ms)"
+
+  - name: ticketrush-async
+    rules:
+      - alert: OutboxBacklog
+        expr: max(outbox_unpublished_rows) > 20
+        for: 15s
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} order.paid events are waiting in the outbox (broker down or relay stuck)"
+
+      - alert: EventLagHigh
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(event_lag_seconds_bucket[1m]))) > 10
+        for: 15s
+        labels: { severity: warning }
+        annotations:
+          summary: "p95 from order paid to hold confirmed is {{ $value | humanizeDuration }}"
+
+      - alert: DeadLetters
+        expr: increase(events_processed_total{result="dlq"}[5m]) > 0
+        for: 0s
+        labels: { severity: warning }
+        annotations:
+          summary: "order.paid messages were moved to the DLQ (events:orders:dlq): a human must look"
